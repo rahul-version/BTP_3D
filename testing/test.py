@@ -4,17 +4,18 @@ import sys
 import argparse
 import numpy as np
 import torch
+import torch.nn.functional as F
 import mrcfile
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
-sys.path.append(
-    os.path.join(
-        os.path.dirname(__file__),
-        "..",
-        "training"
-    )
-)
+PROJECT_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(PROJECT_ROOT_DIR, "training"))
+sys.path.append(os.path.join(PROJECT_ROOT_DIR, "Evaluation"))
 
 from srgan_model import Generator
+from metrics import calculate_fsc_3d
 
 
 # ============================================================
@@ -40,7 +41,7 @@ RESULT_PATH = os.path.join(
 MODEL_PATH = os.path.join(
     PROJECT_ROOT,
     "model",
-    "checkpoint_360.pt"
+    "pre_trained_model_final.pt"
 )
 
 # Alternative fallback checkpoints if pre_trained_model_final.pt isn't present
@@ -263,7 +264,6 @@ def process_file(input_file, generator, device, input_dir=INPUT_PATH, result_dir
         mrc.update_header_from_data()
 
     del sr_norm
-    del sr_volume
     gc.collect()
 
     # Clean up temporary memmap files
@@ -275,6 +275,78 @@ def process_file(input_file, generator, device, input_dir=INPUT_PATH, result_dir
                 pass
 
     print(f"  Saved Super-Resolved MRC: {output_path}")
+
+    # 4. Generate 3-curve FSC PNG (HR, LR, Generated SR) if matching HR exists
+    try:
+        hr_dir = os.path.join(PROJECT_ROOT, "Dataset", "HR")
+        stem = os.path.splitext(input_file)[0].lower().replace("_lr", "")
+        hr_match = None
+        if os.path.exists(hr_dir):
+            for hf in os.listdir(hr_dir):
+                if hf.lower().endswith(".mrc") and os.path.splitext(hf)[0].lower() == stem:
+                    hr_match = os.path.join(hr_dir, hf)
+                    break
+
+        if hr_match is not None:
+            hr_vol, hr_vox_tuple = load_mrc(hr_match)
+            hr_vox = float(hr_vox_tuple[0]) if hr_vox_tuple[0] > 0 else 1.0
+
+            lr_t = torch.from_numpy(np.squeeze(volume)).float().unsqueeze(0).unsqueeze(0)
+            lr_up = F.interpolate(lr_t, scale_factor=SCALE, mode="trilinear", align_corners=False).squeeze().numpy()
+
+            md = min(sr_volume.shape[0], lr_up.shape[0], hr_vol.shape[0])
+            mh = min(sr_volume.shape[1], lr_up.shape[1], hr_vol.shape[1])
+            mw = min(sr_volume.shape[2], lr_up.shape[2], hr_vol.shape[2])
+
+            sr_c = sr_volume[:md, :mh, :mw]
+            lr_c = lr_up[:md, :mh, :mw]
+            hr_c = hr_vol[:md, :mh, :mw]
+
+            fsc_sr = calculate_fsc_3d(sr_c, hr_c, voxel_size_angstrom=hr_vox)
+            fsc_lr = calculate_fsc_3d(lr_c, hr_c, voxel_size_angstrom=hr_vox)
+
+            freqs = np.array(fsc_sr["spatial_frequencies"])
+            idx = np.argsort(freqs)
+            freqs_s = freqs[idx]
+
+            fig, ax = plt.subplots(figsize=(9.5, 5.5), dpi=150)
+            ax.plot(freqs_s, np.ones_like(freqs_s), color="#27ae60", lw=1.8, linestyle="-.", label="HR (Ground Truth Reference = 1.0)")
+            ax.plot(
+                np.array(fsc_lr["spatial_frequencies"])[idx],
+                np.array(fsc_lr["fsc_curve"])[idx],
+                color="#e67e22",
+                lw=2.0,
+                label=f"LR (4x Trilinear vs HR) | 0.143={fsc_lr['resolution_0143']:.2f} A",
+            )
+            ax.plot(
+                freqs_s,
+                np.array(fsc_sr["fsc_curve"])[idx],
+                color="#2980b9",
+                lw=2.2,
+                label=f"Generated SR (SRGAN vs HR) | 0.143={fsc_sr['resolution_0143']:.2f} A",
+            )
+            ax.axhline(0.5, color="#7f8c8d", lw=1.2, linestyle="--", label="FSC = 0.5")
+            ax.axhline(0.143, color="#c0392b", lw=1.2, linestyle=":", label="FSC = 0.143")
+            ax.set_xlim(left=0)
+            ax.set_ylim(-0.05, 1.05)
+            ax.set_xlabel("Spatial Frequency (1/A)", fontsize=11)
+            ax.set_ylabel("FSC", fontsize=11)
+            ax.set_title(f"FSC Comparison (HR vs LR vs Generated SR) - {stem}", fontsize=12, fontweight="bold")
+            ax.legend(fontsize=8.5, loc="upper right")
+            ax.grid(True, linestyle=":", alpha=0.5)
+            plt.tight_layout()
+
+            fsc_png_path = os.path.join(result_dir, f"{os.path.splitext(output_name)[0]}_fsc.png")
+            plt.savefig(fsc_png_path)
+            plt.close()
+            print(f"  Saved 3-curve FSC Plot (HR, LR, SR): {fsc_png_path}")
+        else:
+            print(f"  [Info] Matching HR not found in {hr_dir} for '{stem}'; skipping FSC plot.")
+    except Exception as e:
+        print(f"  [Warning] Could not generate 3-curve FSC plot: {e}")
+
+    del sr_volume
+    gc.collect()
 
 
 # ============================================================

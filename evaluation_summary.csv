@@ -1,4 +1,5 @@
 Volume Name,3D-PSNR (dB),3D-SSIM,FSC 0.5 (Å),FSC 0.143 (Å)
-emd_49066.map_mask_lr_SR.mrc,13.06,0.7959,9.02,5.25
-emd_47349.map_mask_lr_SR.mrc,18.01,0.9434,7.99,5.01
-OVERALL AVERAGE,15.53,0.8697,8.50,5.13
+emd_49066.map_mask_lr_SR.mrc,17.55,0.7808,6.73,5.04
+emd_47462_lr_SR.mrc,31.92,0.9877,8.84,7.67
+emd_47349.map_mask_lr_SR.mrc,24.80,0.9786,5.20,4.57
+OVERALL AVERAGE,24.76,0.9157,6.92,5.76
